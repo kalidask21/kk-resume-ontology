@@ -98,10 +98,17 @@
   animation: star-drift 6.4s ease-in-out infinite;
 }
 
+.animate-moon-orbit {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: orbit-spin 28s linear infinite;
+}
+
 html.reduce-motion .animate-orbit-slow,
 html.reduce-motion .animate-orbit-reverse,
 html.reduce-motion .animate-celestial-breathe,
-html.reduce-motion .animate-star-drift {
+html.reduce-motion .animate-star-drift,
+html.reduce-motion .animate-moon-orbit {
   animation: none;
 }
 
@@ -112,7 +119,8 @@ html.reduce-motion .animate-star-drift {
   .animate-orbit-slow,
   .animate-orbit-reverse,
   .animate-celestial-breathe,
-  .animate-star-drift {
+  .animate-star-drift,
+  .animate-moon-orbit {
     animation: none;
   }
 }

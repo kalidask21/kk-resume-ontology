@@ -20,6 +20,7 @@ import {
 } from '../data/ontologyGraph';
 import { PortfolioProfile } from '../data/portfolioData';
 import { MilkyWayBackdrop } from './MilkyWayBackdrop';
+import { getPlanetSpec, PlanetNodeArt, PlanetSvgDefs } from './PlanetNodeArt';
 
 interface OntologyGraphWorldProps {
   profile: PortfolioProfile;
@@ -28,8 +29,8 @@ interface OntologyGraphWorldProps {
   onDownloadCard: () => void;
 }
 
-const VIEW_WIDTH = 1360;
-const VIEW_HEIGHT = 740;
+const VIEW_WIDTH = 1520;
+const VIEW_HEIGHT = 900;
 const MIN_ZOOM = 0.6;
 const MAX_ZOOM = 2.2;
 
@@ -248,7 +249,7 @@ export function OntologyGraphWorld({
   const handleNodePointerDown = (e: React.PointerEvent<SVGGElement>, nodeId: string) => {
     e.stopPropagation();
     svgRef.current?.setPointerCapture(e.pointerId);
-    const pos = positions[nodeId] ?? { x: 680, y: 370 };
+    const pos = positions[nodeId] ?? { x: 815, y: 460 };
     setDraggingNodeId(nodeId);
     dragRef.current = {
       kind: 'node',
@@ -276,7 +277,7 @@ export function OntologyGraphWorld({
     if (!drag.kind) return;
     const rawDx = e.clientX - drag.startClientX;
     const rawDy = e.clientY - drag.startClientY;
-    if (Math.abs(rawDx) > 3 || Math.abs(rawDy) > 3) drag.moved = true;
+    if (Math.hypot(rawDx, rawDy) > 6) drag.moved = true;
     const delta = clientToSvgDelta(rawDx, rawDy);
 
     if (drag.kind === 'pan') {
@@ -322,7 +323,7 @@ export function OntologyGraphWorld({
     return 0.3;
   };
 
-  const rootPos = positions['kalidas'] ?? { x: 680, y: 370 };
+  const rootPos = positions['kalidas'] ?? { x: 815, y: 460 };
 
   const vbWidth = VIEW_WIDTH / zoom;
   const vbHeight = VIEW_HEIGHT / zoom;
@@ -382,52 +383,8 @@ export function OntologyGraphWorld({
                 </feMerge>
               </filter>
 
-              {/* Celestial planetary & solar sphere gradients */}
-              <radialGradient id="sphere-intro-dark" cx="35%" cy="30%" r="72%">
-                <stop offset="0%" stopColor="#3B2B10" />
-                <stop offset="55%" stopColor="#1B150A" />
-                <stop offset="100%" stopColor="#0B0906" />
-              </radialGradient>
-              <radialGradient id="sphere-intro-light" cx="35%" cy="30%" r="72%">
-                <stop offset="0%" stopColor="#2A2114" />
-                <stop offset="100%" stopColor="#111218" />
-              </radialGradient>
-
-              <radialGradient id="sphere-exp-dark" cx="35%" cy="28%" r="72%">
-                <stop offset="0%" stopColor="#14332A" />
-                <stop offset="65%" stopColor="#0B1917" />
-                <stop offset="100%" stopColor="#060D0E" />
-              </radialGradient>
-
-              <radialGradient id="sphere-role-dark" cx="35%" cy="28%" r="72%">
-                <stop offset="0%" stopColor="#332814" />
-                <stop offset="65%" stopColor="#18140C" />
-                <stop offset="100%" stopColor="#0B0A08" />
-              </radialGradient>
-
-              <radialGradient id="sphere-skill-dark" cx="35%" cy="28%" r="72%">
-                <stop offset="0%" stopColor="#142945" />
-                <stop offset="65%" stopColor="#0B1424" />
-                <stop offset="100%" stopColor="#060A14" />
-              </radialGradient>
-
-              <radialGradient id="corona-gold" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#F5B82E" stopOpacity="0.45" />
-                <stop offset="55%" stopColor="#F5B82E" stopOpacity="0.12" />
-                <stop offset="100%" stopColor="#F5B82E" stopOpacity="0" />
-              </radialGradient>
-
-              <radialGradient id="corona-emerald" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#34D399" stopOpacity="0.34" />
-                <stop offset="60%" stopColor="#34D399" stopOpacity="0.08" />
-                <stop offset="100%" stopColor="#34D399" stopOpacity="0" />
-              </radialGradient>
-
-              <radialGradient id="corona-sky" cx="50%" cy="50%" r="50%">
-                <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.34" />
-                <stop offset="60%" stopColor="#38BDF8" stopOpacity="0.08" />
-                <stop offset="100%" stopColor="#38BDF8" stopOpacity="0" />
-              </radialGradient>
+              {/* Procedural 3D Planetary Gradients, Clip Paths & Terminator Shadows */}
+              <PlanetSvgDefs nodes={ONTOLOGY_NODES} />
 
               <marker
                 id="cosmos-arrow-active"
@@ -453,28 +410,35 @@ export function OntologyGraphWorld({
               </marker>
             </defs>
 
-            {/* Concentric Astronomical Orbital Rings Centered on Root Star */}
+            {/* Concentric Astronomical Orbital Rings Centered on Earth */}
             <g className="pointer-events-none" transform={`translate(${rootPos.x}, ${rootPos.y})`}>
               <circle
-                r={155}
+                r={175}
                 fill="none"
                 strokeWidth="0.9"
                 strokeDasharray="3 10"
                 className="animate-orbit-slow stroke-slate-400/35 dark:stroke-[#F5B82E]/20"
               />
               <circle
-                r={275}
+                r={310}
                 fill="none"
                 strokeWidth="0.85"
                 strokeDasharray="2 14"
                 className="animate-orbit-reverse stroke-slate-400/30 dark:stroke-sky-300/14"
               />
               <circle
-                r={465}
+                r={525}
                 fill="none"
                 strokeWidth="0.75"
                 strokeDasharray="1 18"
                 className="animate-orbit-slow stroke-slate-400/25 dark:stroke-white/10"
+              />
+              <circle
+                r={695}
+                fill="none"
+                strokeWidth="0.7"
+                strokeDasharray="1 22"
+                className="animate-orbit-reverse stroke-slate-400/20 dark:stroke-white/8"
               />
             </g>
 
@@ -594,7 +558,7 @@ export function OntologyGraphWorld({
               })}
             </g>
 
-            {/* Celestial Star & Exoplanet Nodes */}
+            {/* Sculpted 3D Planet Nodes (Earth at Center Root) */}
             <g>
               {ONTOLOGY_NODES.map((node, idx) => {
                 const pos = positions[node.id] ?? { x: node.x, y: node.y };
@@ -603,23 +567,7 @@ export function OntologyGraphWorld({
                 const isDragging = node.id === draggingNodeId;
                 const opacity = getNodeOpacity(node);
                 const isRoot = node.type === 'Intro';
-                const isRinged = node.type === 'Responsibility' || isRoot;
-
-                const coronaUrl =
-                  node.type === 'Intro' || node.type === 'Responsibility'
-                    ? 'url(#corona-gold)'
-                    : node.type === 'Experience'
-                      ? 'url(#corona-emerald)'
-                      : 'url(#corona-sky)';
-
-                const darkFill =
-                  node.type === 'Intro'
-                    ? 'url(#sphere-intro-dark)'
-                    : node.type === 'Experience'
-                      ? 'url(#sphere-exp-dark)'
-                      : node.type === 'Responsibility'
-                        ? 'url(#sphere-role-dark)'
-                        : 'url(#sphere-skill-dark)';
+                const planetSpec = getPlanetSpec(node.id);
 
                 return (
                   <g
@@ -632,7 +580,7 @@ export function OntologyGraphWorld({
                     }}
                     tabIndex={0}
                     role="button"
-                    aria-label={`${node.label}, ${ONTOLOGY_TYPE_META[node.type].label}. Click to open details`}
+                    aria-label={`${node.label} (${planetSpec.planetName}), ${ONTOLOGY_TYPE_META[node.type].label}. Click to open details`}
                     aria-expanded={isSelected}
                     onPointerDown={(e) => handleNodePointerDown(e, node.id)}
                     onMouseEnter={() => setHoveredNodeId(node.id)}
@@ -657,107 +605,60 @@ export function OntologyGraphWorld({
                       {/* Smooth hover/selection scale container */}
                       <g
                         style={{
-                          transform: isSelected || isHovered ? 'scale(1.06)' : 'scale(1)',
+                          transform: isSelected || isHovered ? 'scale(1.07)' : 'scale(1)',
                           transition: reducedMotion
                             ? 'none'
                             : 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
                         }}
                       >
-                        {/* Atmospheric Corona Glow (Dark Space Mode) */}
-                        {isDark && (
-                          <circle
-                            r={node.radius * (isRoot ? 1.85 : 1.55)}
-                            fill={coronaUrl}
-                            className={
-                              isRoot && !reducedMotion ? 'animate-celestial-breathe' : undefined
-                            }
-                          />
-                        )}
+                        <PlanetNodeArt
+                          nodeId={node.id}
+                          radius={node.radius}
+                          isDark={isDark}
+                          isSelected={isSelected}
+                          isHovered={isHovered}
+                          reducedMotion={reducedMotion}
+                        />
 
-                        {/* Subtle Saturn-style tilted planetary ring on Root & Responsibility nodes */}
-                        {isRinged && (
-                          <ellipse
-                            rx={node.radius + (isRoot ? 22 : 16)}
-                            ry={node.radius * 0.36}
-                            transform={isRoot ? 'rotate(-18)' : 'rotate(16)'}
-                            fill="none"
-                            strokeWidth={isSelected ? 1.6 : 1.1}
-                            className={
-                              isSelected || isHovered
-                                ? 'stroke-[#B45309]/70 dark:stroke-[#F5B82E]/75'
-                                : 'stroke-slate-400/45 dark:stroke-[#F5B82E]/32'
-                            }
-                          />
-                        )}
-
-                        {/* Selection / Hover Orbital Ring */}
-                        {(isSelected || isHovered) && (
-                          <circle
-                            r={node.radius + 9}
-                            fill="none"
-                            strokeWidth={isSelected ? 2.2 : 1.4}
-                            strokeDasharray={isSelected ? undefined : '5 4'}
-                            className="stroke-[#B45309] dark:stroke-[#F5B82E]"
-                          />
-                        )}
-
-                        {/* Luminous Celestial Body */}
+                        {/* Explicit full-sphere hit target so clicks anywhere on the planet always register */}
                         <circle
                           r={node.radius}
-                          fill={
-                            isDark
-                              ? darkFill
-                              : isRoot || isSelected
-                                ? 'url(#sphere-intro-light)'
-                                : '#FFFFFF'
-                          }
-                          strokeWidth={isSelected ? 2.5 : isRoot ? 2.2 : 1.65}
-                          filter={isDark && (isRoot || isSelected) ? 'url(#star-glow)' : undefined}
-                          className={
-                            isRoot || isSelected
-                              ? 'stroke-[#B45309] dark:stroke-[#F5B82E]'
-                              : node.type === 'Experience'
-                                ? 'stroke-emerald-700/80 dark:stroke-emerald-300/75'
-                                : node.type === 'Responsibility'
-                                  ? 'stroke-amber-700/80 dark:stroke-amber-300/80'
-                                  : 'stroke-blue-700/80 dark:stroke-sky-300/75'
-                          }
+                          fill="transparent"
+                          className="cursor-pointer"
                         />
 
-                        {/* Subtle inner specular rim */}
-                        <circle
-                          r={node.radius - 3.5}
-                          fill="none"
-                          strokeWidth="0.75"
-                          className="stroke-white/20 dark:stroke-white/12"
-                        />
-
-                        {/* Crisp 2-line Node Typography */}
+                        {/* Light, crisp 2-line Node Typography sized to fit cleanly inside each planet */}
                         <text
-                          y={-6}
+                          y={-5}
                           textAnchor="middle"
                           dominantBaseline="central"
-                          className={`pointer-events-none font-display font-bold tracking-tight ${
-                            isRoot ? 'text-[18px]' : 'text-[15px]'
-                          } ${
-                            isRoot || isSelected || isDark
-                              ? 'fill-white'
-                              : 'fill-slate-950'
+                          style={{
+                            textShadow: '0 1px 4px rgba(2, 6, 20, 0.92), 0 0 10px rgba(2, 6, 20, 0.7)',
+                          }}
+                          className={`pointer-events-none font-sans font-light tracking-[0.015em] fill-white ${
+                            isRoot
+                              ? 'text-[14.5px]'
+                              : node.radius <= 42
+                                ? 'text-[10.5px]'
+                                : 'text-[12px]'
                           }`}
                         >
                           {node.circleTitle}
                         </text>
 
                         <text
-                          y={15}
+                          y={node.radius <= 42 ? 9.5 : 11}
                           textAnchor="middle"
                           dominantBaseline="central"
-                          className={`pointer-events-none font-mono text-[10.5px] ${
-                            isRoot || isSelected
-                              ? 'fill-[#F9D67A]'
-                              : isDark
-                                ? 'fill-slate-300/90'
-                                : 'fill-slate-600'
+                          style={{
+                            textShadow: '0 1px 3px rgba(2, 6, 20, 0.9)',
+                          }}
+                          className={`pointer-events-none font-mono font-light tracking-[0.02em] ${
+                            isRoot
+                              ? 'text-[9.5px] fill-[#E0F2FE]'
+                              : node.radius <= 42
+                                ? 'text-[7.5px] fill-white/85'
+                                : 'text-[8.5px] fill-white/85'
                           }`}
                         >
                           {node.circleSub}
@@ -766,7 +667,7 @@ export function OntologyGraphWorld({
                     </g>
 
                     <title>
-                      {node.label} — {node.subtitle}
+                      {node.label} ({planetSpec.planetName}) — {node.subtitle}
                     </title>
                   </g>
                 );
