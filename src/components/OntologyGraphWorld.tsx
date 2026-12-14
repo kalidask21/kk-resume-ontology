@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
   Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Copy,
   Download,
   List,
@@ -13,10 +17,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  MOBILE_CLUSTER_CAMERAS,
+  MOBILE_NODE_LAYOUT,
+  MobileClusterId,
   ONTOLOGY_EDGES,
   ONTOLOGY_NODES,
   ONTOLOGY_TYPE_META,
   OntologyNode,
+  PORTRAIT_VIEW_HEIGHT,
+  PORTRAIT_VIEW_WIDTH,
 } from '../data/ontologyGraph';
 import { PortfolioProfile } from '../data/portfolioData';
 import { MilkyWayBackdrop } from './MilkyWayBackdrop';
@@ -29,10 +38,33 @@ interface OntologyGraphWorldProps {
   onDownloadCard: () => void;
 }
 
-const VIEW_WIDTH = 1520;
-const VIEW_HEIGHT = 900;
+const DESKTOP_VIEW_WIDTH = 1520;
+const DESKTOP_VIEW_HEIGHT = 900;
 const MIN_ZOOM = 0.6;
-const MAX_ZOOM = 2.2;
+const MAX_ZOOM = 2.4;
+
+function buildPositions(isMobile: boolean): Record<string, { x: number; y: number }> {
+  const map: Record<string, { x: number; y: number }> = {};
+  ONTOLOGY_NODES.forEach((n) => {
+    const mobile = MOBILE_NODE_LAYOUT[n.id];
+    map[n.id] = isMobile && mobile ? { x: mobile.x, y: mobile.y } : { x: n.x, y: n.y };
+  });
+  return map;
+}
+
+function getInitialCamera(isMobile: boolean): { zoom: number; pan: { x: number; y: number } } {
+  if (!isMobile) {
+    return { zoom: 1, pan: { x: 0, y: 0 } };
+  }
+  const earthCam = MOBILE_CLUSTER_CAMERAS.earth;
+  return {
+    zoom: earthCam.zoom,
+    pan: {
+      x: PORTRAIT_VIEW_WIDTH / 2 - earthCam.x,
+      y: PORTRAIT_VIEW_HEIGHT / 2 - earthCam.y,
+    },
+  };
+}
 
 export function OntologyGraphWorld({
   profile,
@@ -40,24 +72,42 @@ export function OntologyGraphWorld({
   reducedMotion,
   onDownloadCard,
 }: OntologyGraphWorldProps) {
+  const [isMobile, setIsMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
+  );
+
+  const viewWidth = isMobile ? PORTRAIT_VIEW_WIDTH : DESKTOP_VIEW_WIDTH;
+  const viewHeight = isMobile ? PORTRAIT_VIEW_HEIGHT : DESKTOP_VIEW_HEIGHT;
+  const maxPanX = isMobile ? 340 : 480;
+  const maxPanY = isMobile ? 680 : 320;
+
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [activeCluster, setActiveCluster] = useState<MobileClusterId>('earth');
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+
+  const initialCam = useMemo(() => getInitialCamera(isMobile), [isMobile]);
+  const [zoom, setZoom] = useState(initialCam.zoom);
+  const [pan, setPan] = useState(initialCam.pan);
   const [pointerParallax, setPointerParallax] = useState({ x: 0, y: 0 });
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [emailCopied, setEmailCopied] = useState(false);
-
-  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>(() => {
-    const map: Record<string, { x: number; y: number }> = {};
-    ONTOLOGY_NODES.forEach((n) => {
-      map[n.id] = { x: n.x, y: n.y };
-    });
-    return map;
-  });
+  const [positions, setPositions] = useState<Record<string, { x: number; y: number }>>(() =>
+    buildPositions(isMobile)
+  );
 
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const cameraAnimRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    startDist: number;
+    startZoom: number;
+    startPan: { x: number; y: number };
+    startMidClientX: number;
+    startMidClientY: number;
+  } | null>(null);
+
   const dragRef = useRef<{
     kind: 'node' | 'pan' | null;
     nodeId?: string;
@@ -75,9 +125,125 @@ export function OntologyGraphWorld({
     moved: false,
   });
 
-  const viewStateRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
-  viewStateRef.current = { zoom, pan };
+  const viewStateRef = useRef({ zoom, pan, viewWidth, viewHeight, maxPanX, maxPanY });
+  viewStateRef.current = { zoom, pan, viewWidth, viewHeight, maxPanX, maxPanY };
 
+  // Listen for viewport breakpoint transitions (portrait mobile <-> landscape desktop)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      const mobile = e.matches;
+      setIsMobile(mobile);
+      setPositions(buildPositions(mobile));
+      const cam = getInitialCamera(mobile);
+      setZoom(cam.zoom);
+      setPan(cam.pan);
+      setActiveCluster('earth');
+      setSheetExpanded(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const cancelCameraAnimation = useCallback(() => {
+    if (cameraAnimRef.current !== null) {
+      window.cancelAnimationFrame(cameraAnimRef.current);
+      cameraAnimRef.current = null;
+    }
+  }, []);
+
+  const animateCameraTo = useCallback(
+    (targetPan: { x: number; y: number }, targetZoom: number) => {
+      cancelCameraAnimation();
+      const { maxPanX: mx, maxPanY: my } = viewStateRef.current;
+      const clampedZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, targetZoom));
+      const clampedPan = {
+        x: Math.max(-mx, Math.min(mx, targetPan.x)),
+        y: Math.max(-my, Math.min(my, targetPan.y)),
+      };
+
+      if (reducedMotion) {
+        setZoom(clampedZoom);
+        setPan(clampedPan);
+        return;
+      }
+
+      const startZoom = viewStateRef.current.zoom;
+      const startPan = { ...viewStateRef.current.pan };
+      const startTime = performance.now();
+      const duration = 320;
+
+      const step = (now: number) => {
+        const t = Math.min(1, (now - startTime) / duration);
+        // Smooth cubic ease-out
+        const eased = 1 - Math.pow(1 - t, 3);
+        const nextZoom = startZoom + (clampedZoom - startZoom) * eased;
+        const nextPan = {
+          x: startPan.x + (clampedPan.x - startPan.x) * eased,
+          y: startPan.y + (clampedPan.y - startPan.y) * eased,
+        };
+        setZoom(nextZoom);
+        setPan(nextPan);
+        if (t < 1) {
+          cameraAnimRef.current = window.requestAnimationFrame(step);
+        } else {
+          cameraAnimRef.current = null;
+        }
+      };
+
+      cameraAnimRef.current = window.requestAnimationFrame(step);
+    },
+    [cancelCameraAnimation, reducedMotion]
+  );
+
+  useEffect(() => () => cancelCameraAnimation(), [cancelCameraAnimation]);
+
+  // Helper: fly mobile camera so selected planet sits cleanly in upper visible sky above bottom sheet
+  const focusNodeOnMobile = useCallback(
+    (nodeId: string) => {
+      if (!isMobile) return;
+      const pos = positions[nodeId] ?? MOBILE_NODE_LAYOUT[nodeId] ?? { x: 310, y: 560 };
+      const targetZoom = nodeId === 'kalidas' ? 1.35 : 1.45;
+      const vbH = PORTRAIT_VIEW_HEIGHT / targetZoom;
+      // Place planet at ~27% from top of viewport so it floats cleanly above the 56% bottom sheet
+      const targetPan = {
+        x: PORTRAIT_VIEW_WIDTH / 2 - pos.x,
+        y: PORTRAIT_VIEW_HEIGHT / 2 - pos.y - 0.22 * vbH,
+      };
+      animateCameraTo(targetPan, targetZoom);
+    },
+    [isMobile, positions, animateCameraTo]
+  );
+
+  const handleSelectNode = useCallback(
+    (nodeId: string | null) => {
+      setSelectedNodeId(nodeId);
+      setSheetExpanded(false);
+      if (nodeId && isMobile) {
+        focusNodeOnMobile(nodeId);
+      }
+    },
+    [isMobile, focusNodeOnMobile]
+  );
+
+  const handleJumpCluster = useCallback(
+    (clusterId: MobileClusterId) => {
+      setActiveCluster(clusterId);
+      setSelectedNodeId(null);
+      setSheetExpanded(false);
+      const cam = MOBILE_CLUSTER_CAMERAS[clusterId];
+      animateCameraTo(
+        {
+          x: PORTRAIT_VIEW_WIDTH / 2 - cam.x,
+          y: PORTRAIT_VIEW_HEIGHT / 2 - cam.y,
+        },
+        cam.zoom
+      );
+    },
+    [animateCameraTo]
+  );
+
+  // Mouse wheel / trackpad cursor-centered zoom
   useEffect(() => {
     if (viewMode !== 'graph') return;
     const svgEl = svgRef.current;
@@ -85,12 +251,19 @@ export function OntologyGraphWorld({
 
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
+      cancelCameraAnimation();
       const rect = svgEl.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
 
-      const { zoom: curZoom, pan: curPan } = viewStateRef.current;
+      const {
+        zoom: curZoom,
+        pan: curPan,
+        viewWidth: vW,
+        viewHeight: vH,
+        maxPanX: mx,
+        maxPanY: my,
+      } = viewStateRef.current;
 
-      // Normalize wheel delta across mouse wheel and trackpad
       const normalizedDelta =
         e.deltaMode === 1 ? e.deltaY * 18 : e.deltaMode === 2 ? e.deltaY * 180 : e.deltaY;
       const zoomFactor = Math.exp(-normalizedDelta * 0.0016);
@@ -100,11 +273,10 @@ export function OntologyGraphWorld({
       );
       if (nextZoom === curZoom) return;
 
-      // Compute SVG coordinates under the mouse pointer (accounting for meet aspect-ratio letterbox)
-      const curVbW = VIEW_WIDTH / curZoom;
-      const curVbH = VIEW_HEIGHT / curZoom;
-      const curVbX = (VIEW_WIDTH - curVbW) / 2 - curPan.x;
-      const curVbY = (VIEW_HEIGHT - curVbH) / 2 - curPan.y;
+      const curVbW = vW / curZoom;
+      const curVbH = vH / curZoom;
+      const curVbX = (vW - curVbW) / 2 - curPan.x;
+      const curVbY = (vH - curVbH) / 2 - curPan.y;
 
       const scale = Math.min(rect.width / curVbW, rect.height / curVbH);
       const renderedW = curVbW * scale;
@@ -118,29 +290,24 @@ export function OntologyGraphWorld({
       const worldX = curVbX + relX * curVbW;
       const worldY = curVbY + relY * curVbH;
 
-      const nextVbW = VIEW_WIDTH / nextZoom;
-      const nextVbH = VIEW_HEIGHT / nextZoom;
+      const nextVbW = vW / nextZoom;
+      const nextVbH = vH / nextZoom;
       const nextVbX = worldX - relX * nextVbW;
       const nextVbY = worldY - relY * nextVbH;
 
-      const rawPanX = (VIEW_WIDTH - nextVbW) / 2 - nextVbX;
-      const rawPanY = (VIEW_HEIGHT - nextVbH) / 2 - nextVbY;
-
-      const maxPanX = 480;
-      const maxPanY = 320;
       const nextPan = {
-        x: Math.max(-maxPanX, Math.min(maxPanX, rawPanX)),
-        y: Math.max(-maxPanY, Math.min(maxPanY, rawPanY)),
+        x: Math.max(-mx, Math.min(mx, (vW - nextVbW) / 2 - nextVbX)),
+        y: Math.max(-my, Math.min(my, (vH - nextVbH) / 2 - nextVbY)),
       };
 
-      viewStateRef.current = { zoom: nextZoom, pan: nextPan };
+      viewStateRef.current = { ...viewStateRef.current, zoom: nextZoom, pan: nextPan };
       setZoom(nextZoom);
       setPan(nextPan);
     };
 
     svgEl.addEventListener('wheel', handleWheel, { passive: false });
     return () => svgEl.removeEventListener('wheel', handleWheel);
-  }, [viewMode]);
+  }, [viewMode, cancelCameraAnimation]);
 
   useEffect(() => {
     if (!selectedNodeId) return;
@@ -154,9 +321,36 @@ export function OntologyGraphWorld({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedNodeId]);
 
+  // Responsive nodes with mobile radii applied when on portrait phones
+  const activeNodes = useMemo(
+    () =>
+      ONTOLOGY_NODES.map((n) => {
+        const mobile = MOBILE_NODE_LAYOUT[n.id];
+        return isMobile && mobile ? { ...n, radius: mobile.radius } : n;
+      }),
+    [isMobile]
+  );
+
   const selectedNode = useMemo(
-    () => (selectedNodeId ? ONTOLOGY_NODES.find((n) => n.id === selectedNodeId) ?? null : null),
-    [selectedNodeId]
+    () => (selectedNodeId ? activeNodes.find((n) => n.id === selectedNodeId) ?? null : null),
+    [selectedNodeId, activeNodes]
+  );
+
+  const selectedNodeIdx = useMemo(
+    () => (selectedNodeId ? activeNodes.findIndex((n) => n.id === selectedNodeId) : -1),
+    [selectedNodeId, activeNodes]
+  );
+
+  const handleStepNode = useCallback(
+    (dir: -1 | 1) => {
+      if (activeNodes.length === 0) return;
+      const nextIdx =
+        selectedNodeIdx < 0
+          ? 0
+          : (selectedNodeIdx + dir + activeNodes.length) % activeNodes.length;
+      handleSelectNode(activeNodes[nextIdx].id);
+    },
+    [activeNodes, selectedNodeIdx, handleSelectNode]
   );
 
   const focusId = hoveredNodeId ?? selectedNodeId ?? 'kalidas';
@@ -184,7 +378,7 @@ export function OntologyGraphWorld({
     if (!selectedNode) return [];
     const outgoing = ONTOLOGY_EDGES.filter((e) => e.source === selectedNode.id)
       .map((edge) => {
-        const target = ONTOLOGY_NODES.find((n) => n.id === edge.target);
+        const target = activeNodes.find((n) => n.id === edge.target);
         return target
           ? { id: edge.id, direction: 'out' as const, predicate: edge.predicate, node: target }
           : null;
@@ -193,7 +387,7 @@ export function OntologyGraphWorld({
 
     const incoming = ONTOLOGY_EDGES.filter((e) => e.target === selectedNode.id)
       .map((edge) => {
-        const source = ONTOLOGY_NODES.find((n) => n.id === edge.source);
+        const source = activeNodes.find((n) => n.id === edge.source);
         return source
           ? { id: edge.id, direction: 'in' as const, predicate: edge.predicate, node: source }
           : null;
@@ -201,17 +395,15 @@ export function OntologyGraphWorld({
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
     return [...outgoing, ...incoming];
-  }, [selectedNode]);
+  }, [selectedNode, activeNodes]);
 
   const handleResetView = () => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
     setSelectedNodeId(null);
-    const resetPos: Record<string, { x: number; y: number }> = {};
-    ONTOLOGY_NODES.forEach((n) => {
-      resetPos[n.id] = { x: n.x, y: n.y };
-    });
-    setPositions(resetPos);
+    setSheetExpanded(false);
+    setActiveCluster('earth');
+    setPositions(buildPositions(isMobile));
+    const cam = getInitialCamera(isMobile);
+    animateCameraTo(cam.pan, cam.zoom);
   };
 
   const handleCopyEmail = async () => {
@@ -227,15 +419,43 @@ export function OntologyGraphWorld({
   const clientToSvgDelta = (dx: number, dy: number) => {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return { x: dx, y: dy };
+    const { zoom: curZoom, viewWidth: vW, viewHeight: vH } = viewStateRef.current;
+    const vbW = vW / curZoom;
+    const vbH = vH / curZoom;
+    const scale = Math.min(rect.width / vbW, rect.height / vbH);
     return {
-      x: (dx * (VIEW_WIDTH / rect.width)) / zoom,
-      y: (dy * (VIEW_HEIGHT / rect.height)) / zoom,
+      x: dx / scale,
+      y: dy / scale,
+    };
+  };
+
+  const beginPinchIfReady = () => {
+    if (activePointersRef.current.size !== 2) return;
+    const pts = Array.from(activePointersRef.current.values());
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+    cancelCameraAnimation();
+    dragRef.current.kind = null;
+    setDraggingNodeId(null);
+    pinchRef.current = {
+      startDist: dist,
+      startZoom: viewStateRef.current.zoom,
+      startPan: { ...viewStateRef.current.pan },
+      startMidClientX: (pts[0].x + pts[1].x) / 2,
+      startMidClientY: (pts[0].y + pts[1].y) / 2,
     };
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if ((e.target as Element).closest('[data-node-id]')) return;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     e.currentTarget.setPointerCapture(e.pointerId);
+
+    if (activePointersRef.current.size === 2) {
+      beginPinchIfReady();
+      return;
+    }
+
+    if ((e.target as Element).closest('[data-node-id]')) return;
+    cancelCameraAnimation();
     dragRef.current = {
       kind: 'pan',
       startClientX: e.clientX,
@@ -248,8 +468,16 @@ export function OntologyGraphWorld({
 
   const handleNodePointerDown = (e: React.PointerEvent<SVGGElement>, nodeId: string) => {
     e.stopPropagation();
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     svgRef.current?.setPointerCapture(e.pointerId);
-    const pos = positions[nodeId] ?? { x: 815, y: 460 };
+
+    if (activePointersRef.current.size === 2) {
+      beginPinchIfReady();
+      return;
+    }
+
+    cancelCameraAnimation();
+    const pos = positions[nodeId] ?? { x: viewWidth / 2, y: viewHeight / 2 };
     setDraggingNodeId(nodeId);
     dragRef.current = {
       kind: 'node',
@@ -263,8 +491,69 @@ export function OntologyGraphWorld({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    // Subtle space parallax from cursor position when not dragging
-    if (!reducedMotion && !dragRef.current.kind) {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger pinch-to-zoom + simultaneous midpoint pan
+    if (activePointersRef.current.size === 2 && pinchRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+      const curMidX = (pts[0].x + pts[1].x) / 2;
+      const curMidY = (pts[0].y + pts[1].y) / 2;
+      const pinch = pinchRef.current;
+
+      const nextZoom = Math.max(
+        MIN_ZOOM,
+        Math.min(MAX_ZOOM, Number((pinch.startZoom * (curDist / pinch.startDist)).toFixed(4)))
+      );
+
+      const rect = svgRef.current?.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const { viewWidth: vW, viewHeight: vH, maxPanX: mx, maxPanY: my } = viewStateRef.current;
+        const startVbW = vW / pinch.startZoom;
+        const startVbH = vH / pinch.startZoom;
+        const startVbX = (vW - startVbW) / 2 - pinch.startPan.x;
+        const startVbY = (vH - startVbH) / 2 - pinch.startPan.y;
+
+        const scaleStart = Math.min(rect.width / startVbW, rect.height / startVbH);
+        const renderedW = startVbW * scaleStart;
+        const renderedH = startVbH * scaleStart;
+        const offsetX = (rect.width - renderedW) / 2;
+        const offsetY = (rect.height - renderedH) / 2;
+
+        const relStartX = (pinch.startMidClientX - rect.left - offsetX) / renderedW;
+        const relStartY = (pinch.startMidClientY - rect.top - offsetY) / renderedH;
+        const worldAnchorX = startVbX + relStartX * startVbW;
+        const worldAnchorY = startVbY + relStartY * startVbH;
+
+        const nextVbW = vW / nextZoom;
+        const nextVbH = vH / nextZoom;
+        const scaleNext = Math.min(rect.width / nextVbW, rect.height / nextVbH);
+        const renderedNextW = nextVbW * scaleNext;
+        const renderedNextH = nextVbH * scaleNext;
+        const offsetNextX = (rect.width - renderedNextW) / 2;
+        const offsetNextY = (rect.height - renderedNextH) / 2;
+
+        const relCurX = (curMidX - rect.left - offsetNextX) / renderedNextW;
+        const relCurY = (curMidY - rect.top - offsetNextY) / renderedNextH;
+
+        const nextVbX = worldAnchorX - relCurX * nextVbW;
+        const nextVbY = worldAnchorY - relCurY * nextVbH;
+
+        const nextPan = {
+          x: Math.max(-mx, Math.min(mx, (vW - nextVbW) / 2 - nextVbX)),
+          y: Math.max(-my, Math.min(my, (vH - nextVbH) / 2 - nextVbY)),
+        };
+
+        setZoom(nextZoom);
+        setPan(nextPan);
+      }
+      return;
+    }
+
+    // Subtle desktop space parallax from cursor position when not dragging
+    if (!reducedMotion && !isMobile && !dragRef.current.kind) {
       const rect = e.currentTarget.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         const nx = (e.clientX - rect.left) / rect.width - 0.5;
@@ -277,32 +566,50 @@ export function OntologyGraphWorld({
     if (!drag.kind) return;
     const rawDx = e.clientX - drag.startClientX;
     const rawDy = e.clientY - drag.startClientY;
-    if (Math.hypot(rawDx, rawDy) > 6) drag.moved = true;
+    // Slightly more forgiving tap threshold on touchscreens so finger micro-movement still registers as tap
+    const tapThreshold = e.pointerType === 'touch' ? 10 : 6;
+    if (Math.hypot(rawDx, rawDy) > tapThreshold) drag.moved = true;
     const delta = clientToSvgDelta(rawDx, rawDy);
 
     if (drag.kind === 'pan') {
       setPan({
-        x: Math.max(-480, Math.min(480, drag.originX + delta.x)),
-        y: Math.max(-320, Math.min(320, drag.originY + delta.y)),
+        x: Math.max(-maxPanX, Math.min(maxPanX, drag.originX + delta.x)),
+        y: Math.max(-maxPanY, Math.min(maxPanY, drag.originY + delta.y)),
       });
-    } else if (drag.kind === 'node' && drag.nodeId) {
+    } else if (drag.kind === 'node' && drag.nodeId && drag.moved) {
+      // On touchscreens, dragging a planet pans the galaxy naturally instead of accidentally shifting planets out of place
+      if (isMobile && e.pointerType === 'touch') {
+        drag.kind = 'pan';
+        drag.originX = viewStateRef.current.pan.x;
+        drag.originY = viewStateRef.current.pan.y;
+        drag.startClientX = e.clientX;
+        drag.startClientY = e.clientY;
+        setDraggingNodeId(null);
+        return;
+      }
       setPositions((prev) => ({
         ...prev,
         [drag.nodeId!]: {
-          x: Math.max(88, Math.min(VIEW_WIDTH - 88, drag.originX + delta.x)),
-          y: Math.max(88, Math.min(VIEW_HEIGHT - 88, drag.originY + delta.y)),
+          x: Math.max(64, Math.min(viewWidth - 64, drag.originX + delta.x)),
+          y: Math.max(64, Math.min(viewHeight - 64, drag.originY + delta.y)),
         },
       }));
     }
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchRef.current = null;
+    }
+
     const drag = dragRef.current;
     setDraggingNodeId(null);
     if (drag.kind === 'node' && drag.nodeId && !drag.moved) {
-      setSelectedNodeId((prev) => (prev === drag.nodeId ? null : drag.nodeId!));
+      handleSelectNode(selectedNodeId === drag.nodeId ? null : drag.nodeId);
     } else if (drag.kind === 'pan' && !drag.moved && selectedNodeId) {
       setSelectedNodeId(null);
+      setSheetExpanded(false);
     }
     dragRef.current = {
       kind: null,
@@ -323,14 +630,15 @@ export function OntologyGraphWorld({
     return 0.3;
   };
 
-  const rootPos = positions['kalidas'] ?? { x: 815, y: 460 };
+  const rootPos = positions['kalidas'] ?? (isMobile ? { x: 310, y: 560 } : { x: 815, y: 460 });
 
-  const vbWidth = VIEW_WIDTH / zoom;
-  const vbHeight = VIEW_HEIGHT / zoom;
-  const vbX = (VIEW_WIDTH - vbWidth) / 2 - pan.x;
-  const vbY = (VIEW_HEIGHT - vbHeight) / 2 - pan.y;
+  const vbWidth = viewWidth / zoom;
+  const vbHeight = viewHeight / zoom;
+  const vbX = (viewWidth - vbWidth) / 2 - pan.x;
+  const vbY = (viewHeight - vbHeight) / 2 - pan.y;
 
   const selectedMeta = selectedNode ? ONTOLOGY_TYPE_META[selectedNode.type] : null;
+  const selectedPlanet = selectedNode ? getPlanetSpec(selectedNode.id) : null;
   const isDark = theme === 'dark';
 
   return (
@@ -384,7 +692,7 @@ export function OntologyGraphWorld({
               </filter>
 
               {/* Procedural 3D Planetary Gradients, Clip Paths & Terminator Shadows */}
-              <PlanetSvgDefs nodes={ONTOLOGY_NODES} />
+              <PlanetSvgDefs nodes={activeNodes} />
 
               <marker
                 id="cosmos-arrow-active"
@@ -413,40 +721,42 @@ export function OntologyGraphWorld({
             {/* Concentric Astronomical Orbital Rings Centered on Earth */}
             <g className="pointer-events-none" transform={`translate(${rootPos.x}, ${rootPos.y})`}>
               <circle
-                r={175}
+                r={isMobile ? 165 : 175}
                 fill="none"
                 strokeWidth="0.9"
                 strokeDasharray="3 10"
                 className="animate-orbit-slow stroke-slate-400/35 dark:stroke-[#F5B82E]/20"
               />
               <circle
-                r={310}
+                r={isMobile ? 270 : 310}
                 fill="none"
                 strokeWidth="0.85"
                 strokeDasharray="2 14"
                 className="animate-orbit-reverse stroke-slate-400/30 dark:stroke-sky-300/14"
               />
               <circle
-                r={525}
+                r={isMobile ? 420 : 525}
                 fill="none"
                 strokeWidth="0.75"
                 strokeDasharray="1 18"
                 className="animate-orbit-slow stroke-slate-400/25 dark:stroke-white/10"
               />
-              <circle
-                r={695}
-                fill="none"
-                strokeWidth="0.7"
-                strokeDasharray="1 22"
-                className="animate-orbit-reverse stroke-slate-400/20 dark:stroke-white/8"
-              />
+              {!isMobile && (
+                <circle
+                  r={695}
+                  fill="none"
+                  strokeWidth="0.7"
+                  strokeDasharray="1 22"
+                  className="animate-orbit-reverse stroke-slate-400/20 dark:stroke-white/8"
+                />
+              )}
             </g>
 
             {/* Constellation Filament Edges + Traveling Starlight Pulses */}
             <g>
               {ONTOLOGY_EDGES.map((edge, edgeIdx) => {
-                const sNode = ONTOLOGY_NODES.find((n) => n.id === edge.source);
-                const tNode = ONTOLOGY_NODES.find((n) => n.id === edge.target);
+                const sNode = activeNodes.find((n) => n.id === edge.source);
+                const tNode = activeNodes.find((n) => n.id === edge.target);
                 if (!sNode || !tNode) return null;
 
                 const p1 = positions[edge.source] ?? { x: sNode.x, y: sNode.y };
@@ -463,8 +773,9 @@ export function OntologyGraphWorld({
                 const endX = p2.x - ux * (tNode.radius + 12);
                 const endY = p2.y - uy * (tNode.radius + 12);
 
-                const midX = (startX + endX) / 2 - uy * 20;
-                const midY = (startY + endY) / 2 + ux * 20;
+                const curveOffset = isMobile ? 12 : 20;
+                const midX = (startX + endX) / 2 - uy * curveOffset;
+                const midY = (startY + endY) / 2 + ux * curveOffset;
                 const pathD = `M ${startX} ${startY} Q ${midX} ${midY} ${endX} ${endY}`;
 
                 const isConnected = connectedEdgeIds.has(edge.id);
@@ -491,7 +802,6 @@ export function OntologyGraphWorld({
                       transition: reducedMotion ? 'none' : 'opacity 200ms ease',
                     }}
                   >
-                    {/* Soft glowing filament halo on active links */}
                     {isConnected && isDark && (
                       <path
                         d={pathD}
@@ -517,7 +827,6 @@ export function OntologyGraphWorld({
                       }
                     />
 
-                    {/* Traveling luminous starlight photon along directed edge */}
                     {showPulse && (
                       <circle
                         r={isConnected ? 3.2 : 2.3}
@@ -532,14 +841,13 @@ export function OntologyGraphWorld({
                       </circle>
                     )}
 
-                    {/* Clean Predicate Label */}
                     {showLabel && (
                       <g transform={`translate(${midX}, ${midY})`}>
                         <rect
-                          x={-(edge.predicate.length * 3.45 + 9)}
-                          y={-10}
-                          width={edge.predicate.length * 6.9 + 18}
-                          height={20}
+                          x={-(edge.predicate.length * 3.2 + 8)}
+                          y={-9.5}
+                          width={edge.predicate.length * 6.4 + 16}
+                          height={19}
                           rx={6}
                           className="fill-white/92 stroke-slate-300 dark:fill-[#090D1A]/90 dark:stroke-[#F5B82E]/35"
                           strokeWidth="0.9"
@@ -547,7 +855,7 @@ export function OntologyGraphWorld({
                         <text
                           textAnchor="middle"
                           dominantBaseline="central"
-                          className="fill-slate-800 font-mono text-[9.5px] font-medium dark:fill-[#F9D67A]"
+                          className="fill-slate-800 font-mono text-[9px] font-medium dark:fill-[#F9D67A]"
                         >
                           {edge.predicate}
                         </text>
@@ -560,7 +868,7 @@ export function OntologyGraphWorld({
 
             {/* Sculpted 3D Planet Nodes (Earth at Center Root) */}
             <g>
-              {ONTOLOGY_NODES.map((node, idx) => {
+              {activeNodes.map((node, idx) => {
                 const pos = positions[node.id] ?? { x: node.x, y: node.y };
                 const isSelected = node.id === selectedNodeId;
                 const isHovered = node.id === hoveredNodeId;
@@ -580,20 +888,23 @@ export function OntologyGraphWorld({
                     }}
                     tabIndex={0}
                     role="button"
-                    aria-label={`${node.label} (${planetSpec.planetName}), ${ONTOLOGY_TYPE_META[node.type].label}. Click to open details`}
+                    aria-label={`${node.label} (${planetSpec.planetName}), ${ONTOLOGY_TYPE_META[node.type].label}. Tap to open details`}
                     aria-expanded={isSelected}
                     onPointerDown={(e) => handleNodePointerDown(e, node.id)}
-                    onMouseEnter={() => setHoveredNodeId(node.id)}
-                    onMouseLeave={() => setHoveredNodeId(null)}
+                    onMouseEnter={() => {
+                      if (!isMobile) setHoveredNodeId(node.id);
+                    }}
+                    onMouseLeave={() => {
+                      if (!isMobile) setHoveredNodeId(null);
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setSelectedNodeId((prev) => (prev === node.id ? null : node.id));
+                        handleSelectNode(selectedNodeId === node.id ? null : node.id);
                       }
                     }}
                     className="cursor-pointer focus:outline-none"
                   >
-                    {/* Gentle zero-gravity drift wrapper (paused while dragging or in reducedMotion) */}
                     <g
                       className={!reducedMotion && !isDragging ? 'animate-star-drift' : undefined}
                       style={
@@ -602,7 +913,6 @@ export function OntologyGraphWorld({
                           : undefined
                       }
                     >
-                      {/* Smooth hover/selection scale container */}
                       <g
                         style={{
                           transform: isSelected || isHovered ? 'scale(1.07)' : 'scale(1)',
@@ -620,9 +930,9 @@ export function OntologyGraphWorld({
                           reducedMotion={reducedMotion}
                         />
 
-                        {/* Explicit full-sphere hit target so clicks anywhere on the planet always register */}
+                        {/* Explicit touch-friendly hit target (generous padding on mobile phones) */}
                         <circle
-                          r={node.radius}
+                          r={node.radius + (isMobile ? 9 : 0)}
                           fill="transparent"
                           className="cursor-pointer"
                         />
@@ -676,20 +986,21 @@ export function OntologyGraphWorld({
           </svg>
         ) : (
           /* Full-Screen Accessible List View */
-          <div className="mx-auto w-full max-w-3xl flex-1 overflow-y-auto px-6 py-8 pb-24">
-            <div className="rounded-2xl border border-slate-200 bg-white/88 p-6 backdrop-blur-xl dark:border-white/12 dark:bg-[#0A0F1D]/85">
+          <div className="mx-auto w-full max-w-3xl flex-1 overflow-y-auto px-4 pt-20 pb-28 sm:px-6">
+            <div className="rounded-2xl border border-slate-200 bg-white/88 p-4 backdrop-blur-xl sm:p-6 dark:border-white/12 dark:bg-[#0A0F1D]/85">
               <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                Accessible Ontology Directory · Select any star node to inspect details
+                Accessible Planetary Directory · Select any planet to inspect details
               </p>
               <div className="mt-4 divide-y divide-slate-200 border-y border-slate-200 dark:divide-white/10 dark:border-white/10">
-                {ONTOLOGY_NODES.map((node) => {
+                {activeNodes.map((node) => {
                   const isSelected = node.id === selectedNodeId;
                   const meta = ONTOLOGY_TYPE_META[node.type];
+                  const planet = getPlanetSpec(node.id);
                   return (
                     <button
                       key={node.id}
                       type="button"
-                      onClick={() => setSelectedNodeId(node.id)}
+                      onClick={() => handleSelectNode(node.id)}
                       aria-expanded={isSelected}
                       className={`flex min-h-[60px] w-full items-center justify-between gap-4 px-3 py-3 text-left transition-colors focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:focus-visible:ring-[#F5B82E] ${
                         isSelected
@@ -697,15 +1008,15 @@ export function OntologyGraphWorld({
                           : 'hover:bg-slate-50 dark:hover:bg-white/[0.04]'
                       }`}
                     >
-                      <div>
-                        <p className="text-sm font-semibold text-slate-950 dark:text-white">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-950 dark:text-white">
                           {node.label}
                         </p>
-                        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                          {meta.label} · {node.timeframe}
+                        <p className="mt-0.5 truncate text-xs text-slate-600 dark:text-slate-300">
+                          {planet.planetName} · {meta.label} · {node.timeframe}
                         </p>
                       </div>
-                      <ArrowRight className="h-4 w-4 text-slate-500 dark:text-slate-300" />
+                      <ArrowRight className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-300" />
                     </button>
                   );
                 })}
@@ -714,9 +1025,62 @@ export function OntologyGraphWorld({
           </div>
         )}
 
-        {/* Quiet Floating Space-Glass Legend & Controls */}
-        <div className="pointer-events-none absolute inset-x-5 bottom-5 z-20 flex flex-wrap items-center justify-between gap-3">
-          <div className="pointer-events-auto hidden items-center gap-4 rounded-xl border border-slate-300/70 bg-white/82 px-4 py-2 text-xs backdrop-blur-xl md:flex dark:border-white/12 dark:bg-[#090D1A]/78">
+        {/* Mobile Floating Cluster Switcher & Quick Controls (< md) */}
+        <div className="pointer-events-none fixed inset-x-3 bottom-0 z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:hidden">
+          <div className="pointer-events-auto mx-auto flex max-w-md items-center justify-between gap-1 rounded-2xl border border-slate-300/80 bg-white/88 p-1.5 shadow-lg backdrop-blur-xl dark:border-white/14 dark:bg-[#090D1A]/88">
+            {viewMode === 'graph' ? (
+              <div className="flex flex-1 items-center gap-0.5 overflow-x-auto">
+                {(['earth', 'experience', 'skills', 'roles'] as const).map((clusterId) => {
+                  const isActive = activeCluster === clusterId && !selectedNodeId;
+                  return (
+                    <button
+                      key={clusterId}
+                      type="button"
+                      onClick={() => handleJumpCluster(clusterId)}
+                      className={`flex h-10 flex-1 items-center justify-center rounded-xl px-2 text-xs font-medium whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:focus-visible:ring-[#F5B82E] ${
+                        isActive
+                          ? 'bg-[#111218] text-white dark:bg-[#F5B82E] dark:text-[#070709]'
+                          : 'text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-white/[0.08]'
+                      }`}
+                    >
+                      {MOBILE_CLUSTER_CAMERAS[clusterId].label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span className="px-3 text-xs font-medium text-slate-600 dark:text-slate-300">
+                19 Planets · Directory
+              </span>
+            )}
+
+            <div className="flex items-center gap-0.5 border-l border-slate-300/70 pl-1 dark:border-white/12">
+              <button
+                type="button"
+                onClick={() => setViewMode((m) => (m === 'graph' ? 'list' : 'graph'))}
+                aria-label={viewMode === 'graph' ? 'Switch to directory list view' : 'Switch to galaxy graph view'}
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-800 transition-colors hover:bg-slate-200/70 dark:text-slate-100 dark:hover:bg-white/[0.1]"
+              >
+                {viewMode === 'graph' ? <List className="h-4 w-4" /> : <Network className="h-4 w-4" />}
+              </button>
+
+              {viewMode === 'graph' && (
+                <button
+                  type="button"
+                  onClick={handleResetView}
+                  aria-label="Reset galaxy view"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-800 transition-colors hover:bg-slate-200/70 dark:text-slate-100 dark:hover:bg-white/[0.1]"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Desktop Floating Space-Glass Legend & Controls (>= md) */}
+        <div className="pointer-events-none absolute inset-x-5 bottom-5 z-20 hidden items-center justify-between gap-3 md:flex">
+          <div className="pointer-events-auto flex items-center gap-4 rounded-xl border border-slate-300/70 bg-white/82 px-4 py-2 text-xs backdrop-blur-xl dark:border-white/12 dark:bg-[#090D1A]/78">
             {(['Intro', 'Experience', 'Responsibility', 'Skill'] as const).map((type) => (
               <span
                 key={type}
@@ -730,7 +1094,7 @@ export function OntologyGraphWorld({
               </span>
             ))}
             <span className="border-l border-slate-300 pl-3 font-mono text-[11px] text-slate-600 dark:border-white/15 dark:text-slate-300/80">
-              Scroll to zoom · Click any star
+              Scroll to zoom · Click any planet
             </span>
           </div>
 
@@ -744,12 +1108,12 @@ export function OntologyGraphWorld({
               {viewMode === 'graph' ? (
                 <>
                   <List className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">List</span>
+                  <span>List</span>
                 </>
               ) : (
                 <>
                   <Network className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Graph</span>
+                  <span>Graph</span>
                 </>
               )}
             </button>
@@ -786,27 +1150,98 @@ export function OntologyGraphWorld({
         </div>
       </section>
 
-      {/* Click-Triggered Cosmic Glass Side Popover Panel */}
+      {/* Responsive Detail Popover: Half-Height Expandable Bottom Sheet on Mobile, Side Glass Card on Desktop */}
       <AnimatePresence>
-        {selectedNode && selectedMeta && (
+        {selectedNode && selectedMeta && selectedPlanet && (
           <motion.aside
             key="ontology-popover"
-            initial={reducedMotion ? false : { opacity: 0, x: 28, scale: 0.985 }}
-            animate={{ opacity: 1, x: 0, scale: 1 }}
-            exit={reducedMotion ? undefined : { opacity: 0, x: 24, scale: 0.985 }}
+            initial={
+              reducedMotion
+                ? false
+                : isMobile
+                  ? { opacity: 0, y: 48 }
+                  : { opacity: 0, x: 28, scale: 0.985 }
+            }
+            animate={isMobile ? { opacity: 1, y: 0 } : { opacity: 1, x: 0, scale: 1 }}
+            exit={
+              reducedMotion
+                ? undefined
+                : isMobile
+                  ? { opacity: 0, y: 40 }
+                  : { opacity: 0, x: 24, scale: 0.985 }
+            }
             transition={
               reducedMotion
                 ? { duration: 0 }
-                : { duration: 0.2, ease: [0.16, 1, 0.3, 1] }
+                : { duration: 0.22, ease: [0.16, 1, 0.3, 1] }
             }
             role="dialog"
             aria-label={`${selectedNode.label} details`}
             aria-live="polite"
-            className="fixed inset-x-3 top-20 bottom-3 z-30 flex flex-col justify-between overflow-hidden rounded-2xl border border-slate-300/80 bg-white/92 shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:right-5 sm:top-20 sm:bottom-5 sm:w-[420px] dark:border-white/14 dark:bg-[#0A0F1D]/90"
+            className={`fixed z-30 flex flex-col justify-between overflow-hidden border border-slate-300/80 bg-white/95 shadow-2xl backdrop-blur-2xl transition-[height] duration-200 dark:border-white/14 dark:bg-[#0A0F1D]/94 ${
+              isMobile
+                ? `inset-x-0 bottom-0 rounded-t-3xl border-b-0 ${sheetExpanded ? 'h-[86dvh]' : 'h-[56dvh]'}`
+                : 'right-5 top-20 bottom-5 w-[420px] rounded-2xl'
+            }`}
           >
-            <div className="flex-1 overflow-y-auto p-6">
+            {/* Mobile Bottom Sheet Top Handle & Prev/Next Planet Switcher */}
+            {isMobile && (
+              <div className="flex items-center justify-between border-b border-slate-200/80 px-4 py-2 dark:border-white/10">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStepNode(-1)}
+                    aria-label="Previous planet"
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                    {selectedNodeIdx + 1} / {activeNodes.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleStepNode(1)}
+                    aria-label="Next planet"
+                    className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.08]"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSheetExpanded((v) => !v)}
+                  aria-label={sheetExpanded ? 'Collapse detail sheet' : 'Expand detail sheet'}
+                  className="inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.08]"
+                >
+                  {sheetExpanded ? (
+                    <>
+                      <ChevronDown className="h-4 w-4" />
+                      Collapse
+                    </>
+                  ) : (
+                    <>
+                      <ChevronUp className="h-4 w-4" />
+                      Expand
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectNode(null)}
+                  aria-label="Close detail sheet"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 dark:border-white/14 dark:text-slate-200 dark:hover:bg-white/[0.1]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto px-5 py-4 sm:p-6">
               <div className="flex items-start justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                   <span
                     className={`inline-flex items-center gap-1.5 font-semibold ${selectedMeta.textAccentClass}`}
                   >
@@ -814,7 +1249,7 @@ export function OntologyGraphWorld({
                       className={`h-2 w-2 rounded-full ${selectedMeta.dotClass}`}
                       aria-hidden="true"
                     />
-                    {selectedMeta.label}
+                    {selectedPlanet.planetName}
                   </span>
                   <span aria-hidden="true" className="text-slate-400 dark:text-white/25">
                     ·
@@ -824,32 +1259,34 @@ export function OntologyGraphWorld({
                   </span>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSelectedNodeId(null)}
-                  aria-label="Close detail panel"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:border-white/14 dark:text-slate-200 dark:hover:bg-white/[0.1] dark:hover:text-white dark:focus-visible:ring-[#F5B82E]"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                {!isMobile && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNode(null)}
+                    aria-label="Close detail panel"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-950 focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:border-white/14 dark:text-slate-200 dark:hover:bg-white/[0.1] dark:hover:text-white dark:focus-visible:ring-[#F5B82E]"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
 
-              <h1 className="mt-3 font-display text-2xl font-bold tracking-tight text-slate-950 dark:text-white">
+              <h1 className="mt-2.5 font-display text-xl font-bold tracking-tight text-slate-950 sm:mt-3 sm:text-2xl dark:text-white">
                 {selectedNode.label}
               </h1>
               <p className="mt-1 text-xs font-medium text-slate-600 dark:text-slate-300">
                 {selectedNode.subtitle}
               </p>
 
-              <p className="mt-4 text-sm leading-relaxed text-slate-700 dark:text-slate-200">
+              <p className="mt-3.5 text-sm leading-relaxed text-slate-700 sm:mt-4 dark:text-slate-200">
                 {selectedNode.summary}
               </p>
 
-              <div className="mt-5 border-t border-slate-200 pt-5 dark:border-white/10">
+              <div className="mt-4 border-t border-slate-200 pt-4 sm:mt-5 sm:pt-5 dark:border-white/10">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                   {selectedNode.sectionLabel}
                 </p>
-                <ul className="mt-3 space-y-2.5 text-sm leading-relaxed text-slate-800 dark:text-slate-100">
+                <ul className="mt-2.5 space-y-2 text-sm leading-relaxed text-slate-800 sm:mt-3 sm:space-y-2.5 dark:text-slate-100">
                   {selectedNode.details.map((item) => (
                     <li key={item} className="flex items-start gap-2.5">
                       <span
@@ -862,7 +1299,7 @@ export function OntologyGraphWorld({
                 </ul>
               </div>
 
-              <div className="mt-5 border-t border-slate-200 pt-4 dark:border-white/10">
+              <div className="mt-4 border-t border-slate-200 pt-4 sm:mt-5 dark:border-white/10">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Skills & Focus
                 </p>
@@ -871,17 +1308,17 @@ export function OntologyGraphWorld({
                 </p>
               </div>
 
-              <div className="mt-5 border-t border-slate-200 pt-4 dark:border-white/10">
+              <div className="mt-4 border-t border-slate-200 pt-4 sm:mt-5 dark:border-white/10">
                 <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Connected Stars
+                  Connected Planets
                 </p>
                 <div className="mt-2.5 grid grid-cols-1 gap-1.5">
                   {connectedRelations.map((rel) => (
                     <button
                       key={rel.id}
                       type="button"
-                      onClick={() => setSelectedNodeId(rel.node.id)}
-                      className="group flex min-h-[42px] items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/90 px-3 py-2 text-left transition-colors hover:border-[#B45309]/50 focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-[#F5B82E]/50 dark:focus-visible:ring-[#F5B82E]"
+                      onClick={() => handleSelectNode(rel.node.id)}
+                      className="group flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/90 px-3 py-2 text-left transition-colors hover:border-[#B45309]/50 focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:border-white/10 dark:bg-white/[0.04] dark:hover:border-[#F5B82E]/50 dark:focus-visible:ring-[#F5B82E]"
                     >
                       <div className="min-w-0">
                         <span className="font-mono text-[10px] text-[#B45309] dark:text-[#F5B82E]">
@@ -898,9 +1335,9 @@ export function OntologyGraphWorld({
               </div>
             </div>
 
-            <div className="border-t border-slate-200 bg-slate-50/80 px-6 py-3.5 dark:border-white/10 dark:bg-white/[0.03]">
+            <div className="border-t border-slate-200 bg-slate-50/80 px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-3.5 dark:border-white/10 dark:bg-white/[0.03]">
               <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-slate-700 dark:text-slate-200">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <a
                     href={`mailto:${profile.email}`}
                     className="truncate font-mono text-xs text-slate-700 transition-colors hover:text-[#B45309] dark:text-slate-200 dark:hover:text-[#F5B82E]"
@@ -911,7 +1348,7 @@ export function OntologyGraphWorld({
                     type="button"
                     onClick={handleCopyEmail}
                     aria-label="Copy email address"
-                    className="inline-flex min-h-[32px] shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] transition-colors hover:border-[#B45309]/50 hover:text-[#B45309] focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:border-white/12 dark:hover:border-[#F5B82E]/50 dark:hover:text-[#F5B82E] dark:focus-visible:ring-[#F5B82E]"
+                    className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-[11px] transition-colors hover:border-[#B45309]/50 hover:text-[#B45309] focus-visible:ring-2 focus-visible:ring-[#B45309] focus-visible:outline-none dark:border-white/12 dark:hover:border-[#F5B82E]/50 dark:hover:text-[#F5B82E] dark:focus-visible:ring-[#F5B82E]"
                   >
                     {emailCopied ? (
                       <Check className="h-3 w-3 text-[#B45309] dark:text-[#F5B82E]" />

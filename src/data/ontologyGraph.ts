@@ -511,3 +511,49 @@ export const ONTOLOGY_EDGES: OntologyEdge[] = [
   { id: 'e-skills-be', source: 'skills-hub', target: 'skill-backend', predicate: 'SERVICES' },
   { id: 'e-skills-cloud', source: 'skills-hub', target: 'skill-cloud-events', predicate: 'CLOUD_KAFKA' },
 ];
+
+// Portrait-first mobile constellation layout (620x1260) so planets stay large, readable, and touch-friendly on phones
+export const PORTRAIT_VIEW_WIDTH = 620;
+export const PORTRAIT_VIEW_HEIGHT = 1260;
+
+export const MOBILE_NODE_LAYOUT: Record<string, { x: number; y: number; radius: number }> = {
+  // Center Root: Earth
+  kalidas: { x: 310, y: 560, radius: 62 },
+
+  // Right-of-Earth Beacon: Saturn (Roles & Certs)
+  'roles-responsibilities': { x: 505, y: 515, radius: 46 },
+
+  // Upper Hemisphere: Skills Constellation
+  'skills-hub': { x: 310, y: 325, radius: 46 },
+  'skill-ai': { x: 115, y: 250, radius: 42 },
+  'skill-frontend': { x: 232, y: 148, radius: 42 },
+  'skill-backend': { x: 388, y: 148, radius: 42 },
+  'skill-cloud-events': { x: 505, y: 250, radius: 42 },
+
+  // Lower Hemisphere: Experience Hub + All 11 Company Planets in a clean non-crossing starburst
+  'experience-hub': { x: 310, y: 920, radius: 48 },
+  'exp-comcast': { x: 434, y: 783, radius: 42 },
+  'exp-nike': { x: 535, y: 838, radius: 44 },
+  'exp-walmart': { x: 483, y: 944, radius: 42 },
+  'exp-vsp': { x: 506, y: 1062, radius: 40 },
+  'exp-nationwide': { x: 389, y: 1076, radius: 38 },
+  'exp-cognizant': { x: 310, y: 1168, radius: 38 },
+  'exp-csc': { x: 231, y: 1076, radius: 38 },
+  'exp-fis': { x: 114, y: 1062, radius: 38 },
+  'exp-inautix': { x: 137, y: 944, radius: 38 },
+  'exp-igate': { x: 85, y: 838, radius: 38 },
+  'exp-quscient': { x: 186, y: 783, radius: 38 },
+};
+
+export type MobileClusterId = 'earth' | 'skills' | 'roles' | 'experience';
+
+export const MOBILE_CLUSTER_CAMERAS: Record<
+  MobileClusterId,
+  { label: string; x: number; y: number; zoom: number }
+> = {
+  earth: { label: 'Earth', x: 310, y: 560, zoom: 1.25 },
+  experience: { label: 'Experience', x: 310, y: 965, zoom: 1.05 },
+  skills: { label: 'Skills', x: 310, y: 255, zoom: 1.1 },
+  roles: { label: 'Roles', x: 420, y: 530, zoom: 1.45 },
+};
+
