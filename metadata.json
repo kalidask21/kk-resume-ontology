@@ -1,0 +1,8 @@
+{
+  "name": "Kalidas — Build Wrapped 2026",
+  "description": "Interactive Build Wrapped 2026 engineering portfolio, Bento project monograph, and UI/UX redesign blueprint for Kalidas at RIAN Technologies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
